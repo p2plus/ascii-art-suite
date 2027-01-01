@@ -38,10 +38,12 @@ HORIZONTAL_MASK = (
 
 GERMAN_CODEPOINTS = (196, 214, 220, 228, 246, 252, 223)
 
+# print direction, full layout and codetag count are each optional
+# (figlet.c reads them with one sscanf and takes what is there)
 _HEADER_RE = re.compile(
     r"^flf2a(?P<hardblank>.)\s+(?P<height>\d+)\s+(?P<baseline>\d+)\s+(?P<maxlen>\d+)\s+"
-    r"(?P<old>-?\d+)\s+(?P<comments>\d+)(?:\s+(?P<direction>-?\d+)\s+(?P<full>\d+)"
-    r"(?:\s+(?P<codetag>\d+))?)?\s*$"
+    r"(?P<old>-?\d+)\s+(?P<comments>\d+)(?:\s+(?P<direction>-?\d+))?"
+    r"(?:\s+(?P<full>-?\d+))?(?:\s+(?P<codetag>\d+))?\s*$"
 )
 _CONTROL_RE = re.compile(r"(?:\\[1-6])+$")
 _CODETAG_RE = re.compile(r"^-?0x[0-9a-fA-F]+\s+(\d+)\s*$")
@@ -176,26 +178,39 @@ class FigFont:
         self,
         text: str,
         width: int = 80,
-        justify: str = "left",
+        justify: str = "auto",
         direction: str = "auto",
         smushmode: int | None = None,
     ) -> str:
-        """Render *text* into a multi-line string, wrapping at *width*."""
-        if justify not in ("left", "center", "right"):
-            raise ValueError(f"justify must be left, center or right, not {justify!r}")
+        """Render *text* into a multi-line string, wrapping at *width*.
+
+        Wrapping follows figlet: a word that does not fit moves to the next
+        line whole, a word longer than *width* is broken between glyphs, and
+        a glyph wider than *width* is printed anyway. ``justify="auto"`` is
+        figlet's default: left for left-to-right text, right for right-to-left.
+        """
+        if justify not in ("auto", "left", "center", "right"):
+            raise ValueError(
+                f"justify must be auto, left, center or right, not {justify!r}"
+            )
+        if width < 1:
+            raise ValueError("width must be at least 1 column")
         rtl = direction == "rtl" or (direction == "auto" and self.print_direction == 1)
+        if justify == "auto":
+            justify = "right" if rtl else "left"
         if rtl:
             text = text[::-1]
         mode = self.smushmode if smushmode is None else smushmode & HORIZONTAL_MASK
 
         finished: list[str] = []
-        rows: list[str] = []
-        prev_width = 0
-        word_start: tuple[list[str], int] | None = None
-        word_chars: list[str] = []
+        rows: list[str] = []  # current line; [] while nothing is placed yet
+        prev_width = 0  # width of the last glyph placed, needed by _smushem
+        word_start: tuple[list[str], int] | None = None  # line before the pending space
+        word_chars: list[str] = []  # glyphs of the current word on this line
+        wrapped = False  # the current line began at a wrap: no leading spaces
 
         def flush(rows_: list[str]) -> None:
-            if not any(row.strip() for row in rows_):
+            if not any(row.replace(self.hardblank, " ").strip() for row in rows_):
                 return
             lines = [row.replace(self.hardblank, " ").rstrip() for row in rows_]
             while lines and lines[-1] == "":
@@ -209,7 +224,11 @@ class FigFont:
                 finished.append(row)
             finished.append("")
 
-        def try_add(rows_: list[str], ch: str, prev_w: int) -> tuple[list[str] | None, int]:
+        def add(ch: str, rows_: list[str], prev_w: int) -> tuple[list[str] | None, int]:
+            """Place *ch* after *rows_*; None when it does not fit.
+
+            An empty line takes any glyph, however wide.
+            """
             glyph = self.glyphs.get(ord(ch))
             if glyph is None:
                 return list(rows_) or ["" for _ in range(self.height)], prev_w
@@ -217,7 +236,7 @@ class FigFont:
             cur_w = len(glyph[0])
             line_len = len(rows_[0])
             amount = self._smushamt(rows_, glyph, cur_w, prev_w, mode)
-            if line_len + cur_w - amount > width:
+            if line_len and line_len + cur_w - amount > width:
                 return None, prev_w
             new_rows: list[str] = []
             for i in range(self.height):
@@ -241,44 +260,53 @@ class FigFont:
             if ch == "\n":
                 flush(rows)
                 rows, prev_width = [], 0
-                word_start, word_chars = None, []
+                word_start, word_chars, wrapped = None, [], False
                 continue
             if ch.isspace():
                 if rows and word_chars:
                     word_start = (list(rows), prev_width)
-                added, prev_width = try_add(rows, " ", prev_width)
+                if wrapped and not any(row.replace(self.hardblank, " ").strip()
+                                       for row in rows):
+                    continue  # spaces left over from a wrap point are dropped
+                added, prev_width = add(" ", rows, prev_width)
                 if added is None:
+                    # no room for the space: wrap here and let the next word
+                    # start at column 0
                     flush(rows)
                     rows, prev_width = [], 0
-                    added, prev_width = try_add(rows, " ", 0)
-                rows = added or ["" for _ in range(self.height)]
+                    word_start, wrapped = None, True
+                else:
+                    rows = added
                 word_chars = []
                 continue
-            added, new_prev = try_add(rows, ch, prev_width)
-            if added is None and word_start is not None:
-                # Overflow: retry the current word on a fresh line instead of
-                # breaking it mid-glyph.
-                snapshot, snap_prev = word_start
-                flush(snapshot)
-                rows, prev_width = list(snapshot), snap_prev
-                word_start = None
-                for c in word_chars:
-                    added, prev_width = try_add(rows, c, prev_width)
-                    if added is None:
-                        flush(rows)
-                        rows, prev_width = [], 0
-                        added, prev_width = try_add(rows, c, 0)
-                    rows = added or ["" for _ in range(self.height)]
-                added, new_prev = try_add(rows, ch, prev_width)
+            added, new_prev = add(ch, rows, prev_width)
             if added is not None:
-                rows = added
-                prev_width = new_prev
+                rows, prev_width = added, new_prev
                 word_chars.append(ch)
                 continue
+            if word_start is not None:
+                # Room ran out mid-word: the words before the pending space
+                # are a finished line, the current word starts the next one.
+                flush(word_start[0])
+                rows, prev_width = [], 0
+                word_start, wrapped = None, True
+                word_chars.append(ch)
+                for c in word_chars:
+                    added, prev_width = add(c, rows, prev_width)
+                    if added is None:
+                        # the word alone is longer than the line: break it
+                        flush(rows)
+                        rows, prev_width = [], 0
+                        added, prev_width = add(c, rows, 0)
+                    rows = added or ["" for _ in range(self.height)]
+                continue
+            # A word longer than the width, already at the start of a line.
             flush(rows)
             rows, prev_width = [], 0
-            added, prev_width = try_add(rows, ch, 0)
+            wrapped = True
+            added, prev_width = add(ch, rows, 0)
             rows = added or ["" for _ in range(self.height)]
+            word_chars = [ch]
 
         flush(rows)
         while finished and finished[-1] == "":
@@ -484,6 +512,11 @@ def load_font(name: str = "standard") -> FigFont:
         return _font_cache[key]
     candidate = Path(name)
     if candidate.suffix.lower() == ".flf" and candidate.is_file():
+        # paths keep their case: aa.flf and AA.flf are different files on
+        # case-sensitive systems
+        key = str(candidate.resolve())
+        if key in _font_cache:
+            return _font_cache[key]
         font = FigFont(candidate)
         _font_cache[key] = font
         return font
@@ -503,7 +536,7 @@ def render_text(
     text: str,
     font: str = "standard",
     width: int = 80,
-    justify: str = "left",
+    justify: str = "auto",
     direction: str = "auto",
 ) -> str:
     """Convenience wrapper: render *text* with the named font."""

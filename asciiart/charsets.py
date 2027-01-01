@@ -13,13 +13,15 @@ CHARSETS: dict[str, str] = {
     "minimal": " .:#",
 }
 
+_BY_NAME = {name.lower(): ramp for name, ramp in CHARSETS.items()}
+
 
 def resolve(name: str) -> str:
-    """Return a ramp by name, or treat the argument itself as a ramp."""
+    """Return a ramp by name (case-insensitive), or treat the argument itself as a ramp."""
     if not name:
         raise ValueError("charset must not be empty")
-    if name in CHARSETS:
-        return CHARSETS[name]
+    if name.lower() in _BY_NAME:
+        return _BY_NAME[name.lower()]
     if name.strip():
         return name
     raise ValueError(f"unknown charset {name!r}; known: {', '.join(CHARSETS)}")

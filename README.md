@@ -158,7 +158,7 @@ Full-color half-blocks (fg = upper pixel, bg = lower pixel, so every
 terminal row shows two pixel rows):
 
 ```sh
-asciiart image examples/valley.png -w 100 --format blocks --color 24bit
+asciiart image examples/valley.png -w 80 --format blocks --color 24bit
 ```
 
 ![valley rendered with 24-bit half-blocks](docs/screenshots/valley-blocks-color.png)
@@ -166,7 +166,7 @@ asciiart image examples/valley.png -w 100 --format blocks --color 24bit
 Braille — 2×4 dots per cell, ideal for logos, glyphs and line art:
 
 ```sh
-asciiart image examples/digits.png -w 50 --format braille --threshold 0.45
+asciiart image examples/digits.png -w 48 --format braille --threshold 0.45
 ```
 
 ![number 42 as braille dots](docs/screenshots/braille-42.png)
@@ -238,7 +238,7 @@ want to build on it.
 ## Development
 
 ```sh
-python3 -m unittest discover -s tests    # 82 tests, no dependencies needed
+python3 -m unittest discover -s tests    # 119 tests, no dependencies needed
 python3 -m asciiart demo                 # a tour of fonts, ramps, renderers
 ```
 

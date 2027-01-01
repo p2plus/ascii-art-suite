@@ -15,15 +15,15 @@ WILDCARD_POOL = ("starwars", "avatar", "epic", "shadow", "graffiti", "larry3d",
 
 def print_demo(out: IO[str] | None = None, seed: int = 7, width: int = 80) -> None:
     out = out or sys.stdout
-    bundled = [ref for ref in list_fonts().values() if ref.source == "bundled"]
-    total = len(list_fonts())
+    fonts = list_fonts()
+    bundled = [ref for ref in fonts.values() if ref.source == "bundled"]
 
     def show(text: str, font: str) -> None:
         art = load_font(font).render(text, width=width)
         out.write(art + "\n\n")
 
     show("asciiart", "standard")
-    out.write(f"{total} fonts discovered ({len(bundled)} bundled) - zero dependencies\n\n")
+    out.write(f"{len(fonts)} fonts discovered ({len(bundled)} bundled) - zero dependencies\n\n")
 
     out.write("text -> figlet, a few of the classics:\n\n")
     for font in TOUR_FONTS:
@@ -33,7 +33,7 @@ def print_demo(out: IO[str] | None = None, seed: int = 7, width: int = 80) -> No
             continue
 
     out.write("text -> figlet, seeded wildcard pick:\n\n")
-    pool = [name for name in WILDCARD_POOL if name in list_fonts()]
+    pool = [name for name in WILDCARD_POOL if name in fonts]
     if pool:
         show("Ascii Art", _pick_random(pool, seed))
 
@@ -58,7 +58,7 @@ def _pillow_available() -> bool:
         return False
 
 
-def _demo_image(out: io.TextIOBase, width: int) -> None:
+def _demo_image(out: IO[str], width: int) -> None:
     from . import imaging, render
 
     out.write("image -> half-blocks (double vertical resolution):\n\n")

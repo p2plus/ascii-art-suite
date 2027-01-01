@@ -17,6 +17,11 @@ class TestCharsets(unittest.TestCase):
     def test_resolve_by_name(self):
         self.assertEqual(resolve("standard"), CHARSETS["standard"])
 
+    def test_resolve_by_name_is_case_insensitive(self):
+        # "Standard" used to be taken literally as a ten-character ramp
+        self.assertEqual(resolve("STANDARD"), CHARSETS["standard"])
+        self.assertEqual(resolve("Detailed"), CHARSETS["detailed"])
+
     def test_resolve_custom_ramp(self):
         self.assertEqual(resolve(".oO@"), ".oO@")
 

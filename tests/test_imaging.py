@@ -1,4 +1,7 @@
+import io
+import sys
 import unittest
+from unittest import mock
 
 from asciiart import imaging
 
@@ -143,13 +146,58 @@ class TestLoad(unittest.TestCase):
 
     def test_bad_background(self):
         with self.assertRaises(ValueError):
-            imaging._parse_hex("#12345")
+            imaging.parse_hex("#12345")
+
+    def test_bad_background_rejects_non_hex_digits(self):
+        for color in ("#-12345", "#+12345", "#zzzzzz", "blue", "#12 456"):
+            with self.assertRaises(ValueError, msg=color):
+                imaging.parse_hex(color)
+
+    def test_exif_orientation_is_applied(self):
+        # phone photos store their rotation as an EXIF tag, not in the pixels
+        import io
+
+        from PIL import Image
+
+        exif = Image.Exif()
+        exif[0x0112] = 6  # rotate 90 degrees clockwise to display upright
+        buffer = io.BytesIO()
+        Image.new("RGB", (40, 20), (200, 40, 30)).save(buffer, "JPEG", exif=exif)
+        img = imaging.load_image(buffer.getvalue())
+        self.assertEqual(img.size, (20, 40))
+        # a JPEG without the tag is left alone
+        buffer = io.BytesIO()
+        Image.new("RGB", (40, 20)).save(buffer, "JPEG")
+        self.assertEqual(imaging.load_image(buffer.getvalue()).size, (40, 20))
+
+    def test_decompression_bomb_is_a_value_error(self):
+        import io
+
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        gradient(20, 20).save(buffer, "PNG")
+        with mock.patch.object(Image, "MAX_IMAGE_PIXELS", 100):
+            with self.assertRaises(ValueError) as ctx:
+                imaging.load_image(buffer.getvalue())
+        self.assertIn("pixels", str(ctx.exception))
+
+    def test_stdin_helper_without_binary_buffer(self):
+        import sys
+        from unittest import mock
+
+        with mock.patch.object(sys, "stdin", io.StringIO("text")):
+            with self.assertRaises(ValueError):
+                imaging.sys_stdin_bytes()
+        with mock.patch.object(sys, "stdin", None):
+            with self.assertRaises(ValueError):
+                imaging.sys_stdin_bytes()
 
 
 class TestParseHex(unittest.TestCase):
     def test_short_and_long_forms(self):
-        self.assertEqual(imaging._parse_hex("#fff"), (255, 255, 255))
-        self.assertEqual(imaging._parse_hex("00ff00"), (0, 255, 0))
+        self.assertEqual(imaging.parse_hex("#fff"), (255, 255, 255))
+        self.assertEqual(imaging.parse_hex("00ff00"), (0, 255, 0))
 
 
 if __name__ == "__main__":

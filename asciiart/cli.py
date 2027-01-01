@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import math
 import os
 import shutil
 import sys
@@ -12,6 +13,7 @@ from pathlib import Path
 from . import __version__
 from .charsets import CHARSETS, resolve as resolve_charset
 from .figlet import FontError, list_fonts, load_font
+from .imaging import parse_hex
 
 PROGRAM = "asciiart"
 
@@ -35,13 +37,63 @@ def _auto_width() -> int:
     return 80
 
 
-def _color_depth(requested: str) -> str | None:
-    """Resolve --color to '24bit'/'8bit'/None, honouring auto and NO_COLOR."""
+def _resolve_width(requested: int | None) -> int:
+    if requested is None:
+        return _auto_width()
+    if requested < 1:
+        raise CliError("width must be at least 1 column")
+    return requested
+
+
+def _number(text: str) -> float:
+    """argparse type: any finite number."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number: {text!r}") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"must be a finite number, not {text}")
+    return value
+
+
+def _positive(text: str) -> float:
+    """argparse type: a finite number above zero."""
+    value = _number(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"must be greater than 0, not {text}")
+    return value
+
+
+def _color_depth(requested: str, tty: bool) -> str | None:
+    """Resolve --color to '24bit'/'8bit'/None, honouring auto, NO_COLOR and TERM=dumb."""
     if os.environ.get("NO_COLOR"):
         return None
     if requested == "auto":
-        return "24bit" if sys.stdout.isatty() else None
+        if tty and os.environ.get("TERM") != "dumb":
+            return "24bit"
+        return None
     return None if requested == "none" else requested
+
+
+def _stdin_bytes() -> bytes:
+    data = getattr(sys.stdin, "buffer", None)
+    if data is None:
+        raise CliError("standard input is not available")
+    return data.read()
+
+
+def _stdin_text() -> str:
+    """Read stdin as UTF-8; bytes that are not UTF-8 are taken as latin-1,
+    the same fallback the font loader uses, so umlauts survive old terminals."""
+    if not hasattr(sys.stdin, "buffer"):
+        if sys.stdin is None:
+            raise CliError("standard input is not available")
+        return sys.stdin.read()
+    raw = _stdin_bytes()
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
 
 
 def _pick_random(names: list[str], seed: int | None) -> str:
@@ -73,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
     image.add_argument("-c", "--charset", default="standard",
                        help=f"named ramp or custom characters for --format ascii "
                             f"(one of: {', '.join(CHARSETS)})")
-    image.add_argument("--aspect", type=float, default=None, metavar="F",
+    image.add_argument("--aspect", type=_positive, default=None, metavar="F",
                        help="pixel rows per column; corrects for terminal cell "
                             "shape. Default depends on --format: 0.5 for ascii, "
                             "1.0 for blocks and braille")
@@ -81,15 +133,15 @@ def build_parser() -> argparse.ArgumentParser:
                        default="auto", help="ANSI color depth (default: auto)")
     image.add_argument("-i", "--invert", action="store_true",
                        help="flip light and dark")
-    image.add_argument("--brightness", type=float, default=1.0, metavar="F",
+    image.add_argument("--brightness", type=_number, default=1.0, metavar="F",
                        help="brightness multiplier (default: 1.0)")
-    image.add_argument("--contrast", type=float, default=1.0, metavar="F",
+    image.add_argument("--contrast", type=_number, default=1.0, metavar="F",
                        help="contrast multiplier (default: 1.0)")
-    image.add_argument("--gamma", type=float, default=1.0, metavar="F",
+    image.add_argument("--gamma", type=_positive, default=1.0, metavar="F",
                        help="gamma correction (default: 1.0)")
     image.add_argument("--auto-levels", action="store_true",
                        help="stretch the histogram before converting")
-    image.add_argument("--threshold", type=float, default=0.5, metavar="F",
+    image.add_argument("--threshold", type=_number, default=0.5, metavar="F",
                        help="braille dot threshold in 0..1 (default: 0.5)")
     image.add_argument("--dither", action="store_true",
                        help="Floyd-Steinberg dithering for braille output")
@@ -110,8 +162,10 @@ def build_parser() -> argparse.ArgumentParser:
                       help="seed for --random")
     text.add_argument("-w", "--width", type=int, default=None,
                       help="wrap width in columns (default: terminal width or 80)")
-    text.add_argument("-j", "--justify", choices=("left", "center", "right"),
-                      default="left", help="alignment within the wrap width")
+    text.add_argument("-j", "--justify", choices=("auto", "left", "center", "right"),
+                      default="auto",
+                      help="alignment within the wrap width (default: left, or "
+                           "right for right-to-left fonts)")
     text.add_argument("--direction", choices=("auto", "ltr", "rtl"), default="auto",
                       help="override the font's print direction")
     text.add_argument("-o", "--out", default=None, metavar="FILE",
@@ -136,14 +190,15 @@ def build_parser() -> argparse.ArgumentParser:
 def cmd_image(args: argparse.Namespace, out: io.TextIOBase) -> None:
     from . import imaging, render
 
+    cols = _resolve_width(args.width)
     try:
+        # the background only matters for transparent images, but a bad
+        # value is a mistake either way
+        background = parse_hex(args.bg)
         imaging.require_pillow()
-        img = imaging.load_image(args.input, background=args.bg)
+        img = imaging.load_image(args.input, background=background)
     except (RuntimeError, FileNotFoundError, ValueError, OSError) as exc:
         raise CliError(str(exc))
-    cols = args.width if args.width else _auto_width()
-    if cols < 1:
-        raise CliError("width must be at least 1 column")
     if args.aspect is None:
         aspect = 0.5 if args.format == "ascii" else 1.0
     else:
@@ -161,7 +216,7 @@ def cmd_image(args: argparse.Namespace, out: io.TextIOBase) -> None:
                 pixels, threshold=args.threshold, invert=False, dither=args.dither
             )
         elif args.format == "blocks":
-            depth = _color_depth(args.color)
+            depth = _color_depth(args.color, args.to_tty)
             grid = imaging.to_grid(img, cols, aspect)
             if depth:
                 # tone correction on RGB: converting to L first would
@@ -201,10 +256,10 @@ def cmd_text(args: argparse.Namespace, out: io.TextIOBase) -> None:
                 raise CliError("no fonts found")
             args.font = _pick_random(names, args.seed)
         if args.input in (None, "-"):
-            text = sys.stdin.read()
+            text = _stdin_text()
         else:
             text = args.input
-        width = args.width if args.width else _auto_width()
+        width = _resolve_width(args.width)
         font = load_font(args.font)
         result = font.render(
             text.rstrip("\n"), width=width,
@@ -259,6 +314,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace, out: io.TextIOBase) -> int:
+    args.to_tty = out.isatty()
     try:
         args.func(args, out)
     except CliError as exc:
